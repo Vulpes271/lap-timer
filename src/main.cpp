@@ -23,12 +23,20 @@ namespace {
 // NEO TX -> ESP32 RX19; NEO RX -> ESP32 TX4.
 constexpr uint32_t FRESH_MS = 5000;
 constexpr uint32_t REPORT_MS = 2000;
+constexpr uint32_t IMU_SAMPLE_MS = 4; // MPU with DLPF: 1 kHz / (1 + 3).
+constexpr uint32_t IMU_POLL_MS = 2;
 DeviceSettings deviceSettings;
 TerminalApp app;
 PanelButtons panelButtons;
 PhoneLink phoneLink;
 QueueHandle_t imuSamples=nullptr;
 std::atomic<uint32_t> imuSampleDrops{0};
+struct ImuRate {
+  uint32_t elapsedUs=0, fresh=0, sent=0, busErrors=0, maxGapUs=0, maxReadUs=0;
+};
+portMUX_TYPE imuRateLock=portMUX_INITIALIZER_UNLOCKED;
+ImuRate latestImuRate;
+uint32_t imuBusHz=100000;
 Timing::LapTimer lapTimer(Tracks::PomposaLong);
 float lastGx = 0, lastGy = 0, lastGz = 0;
 HardwareSerial gpsSerial(2);
@@ -163,7 +171,10 @@ void trackGga(TinyGPSCustom& timeField, TinyGPSCustom& qualityField) {
   if(dailyReferencePending)reloadDailyReference();
   const Timing::Event timingEvent = dailyReferencePending?Timing::Event::None:lapTimer.process(timingFix);
   app.onTiming(timingEvent,lapTimer,now);
-  if (!app.model.testMode) phoneLink.timing(timingEvent,lapTimer);
+  if (!app.model.testMode) {
+    phoneLink.gps(timingFix,gps.course.isValid() && gps.course.age()<500 ? gps.course.deg() : NAN);
+    phoneLink.timing(timingEvent,lapTimer);
+  }
   app.imu.navigation(epoch,now,usable?gps.speed.kmph():0,
     gps.course.isValid()?gps.course.deg():0,usable && gps.course.isValid() && gps.course.age()<500);
   if(app.model.config.logging && !app.model.testMode){
@@ -195,8 +206,15 @@ void consumeImuSamples() {
     lastAx=sample.accel.x;lastAy=sample.accel.y;lastAz=sample.accel.z;
     lastGx=sample.gyro.x;lastGy=sample.gyro.y;lastGz=sample.gyro.z;
     app.imu.process(sample);app.logImu(sample);
-    app.model.observeImu(false,deviceSettings.correctedLean(app.imu.rollDegrees()),app.imu.valid,
+    const double lean=deviceSettings.correctedLean(app.imu.rollDegrees());
+    app.model.observeImu(false,lean,app.imu.valid,
                         app.imu.longitudinalG,app.imu.valid);
+    if(!app.model.testMode) {
+      const auto gyro=app.imu.calibration.rotate(sample.gyro-app.imu.calibration.bias);
+      const double yaw=(std::sin(app.imu.roll)*gyro.y+std::cos(app.imu.roll)*gyro.z)/std::cos(app.imu.pitch);
+      phoneLink.imu(sample.ms,sample.us,app.imu.valid && std::isfinite(yaw) && std::fabs(yaw)<720,lean,
+        app.imu.pitch*57.29577951308232,app.imu.longitudinalG,yaw,lastAx,lastAy,lastAz,lastGx,lastGy,lastGz);
+    }
   }
   if(app.rawImuDrops!=imuSampleDrops.load()){
     app.rawImuDrops=imuSampleDrops.load();
@@ -262,7 +280,10 @@ void detectImu() {
         !writeRegister(address, 0x1B, 0x00) ||  // Gyro +/-250 deg/s.
         !writeRegister(address, 0x1C, 0x00) ||  // Accel +/-2 g.
         !writeRegister(address, 0x1A, 0x03) ||
-        !writeRegister(address, 0x1D, 0x03)) continue;
+        !writeRegister(address, 0x19, IMU_SAMPLE_MS-1) ||
+        !writeRegister(address, 0x1D, 0x03) ||
+        !writeRegister(address, 0x37, 0x20) ||  // Latch DATA_RDY until INT_STATUS is read.
+        !writeRegister(address, 0x38, 0x01)) continue;
     imuAddress = address;
     const char* model = identity == 0x70 ? "MPU6500" :
                         identity == 0x71 ? "MPU9250" : "MPU9255";
@@ -278,15 +299,43 @@ int16_t signedWord(const uint8_t* data) {
 
 void imuAcquisition(void*) {
   TickType_t wake=xTaskGetTickCount();
+  uint32_t window=micros(),lastFresh=0;
+  ImuRate rate;
   for(;;){
-    Imu::Sample sample;uint8_t raw[14]={};
-    sample.valid=imuAddress && readRegisters(imuAddress,0x3B,raw,sizeof(raw));
-    sample.us=micros();sample.ms=millis();
-    if(sample.valid){sample.accel={signedWord(raw)/16384.0,signedWord(raw+2)/16384.0,signedWord(raw+4)/16384.0};
-      sample.gyro={signedWord(raw+8)/131.0,signedWord(raw+10)/131.0,signedWord(raw+12)/131.0};}
-    if(xQueueSend(imuSamples,&sample,0)!=pdTRUE)++imuSampleDrops;
-    vTaskDelayUntil(&wake,pdMS_TO_TICKS(20));
+    Imu::Sample sample;uint8_t raw[15]={};
+    const uint32_t started=micros();
+    const bool read=imuAddress && readRegisters(imuAddress,0x3A,raw,sizeof(raw));
+    sample.us=micros();sample.ms=millis();sample.valid=read&&(raw[0]&1);
+    rate.maxReadUs=std::max(rate.maxReadUs,sample.us-started);
+    if(sample.valid){
+      sample.accel={signedWord(raw+1)/16384.0,signedWord(raw+3)/16384.0,signedWord(raw+5)/16384.0};
+      sample.gyro={signedWord(raw+9)/131.0,signedWord(raw+11)/131.0,signedWord(raw+13)/131.0};
+      if(lastFresh)rate.maxGapUs=std::max(rate.maxGapUs,sample.us-lastFresh);
+      lastFresh=sample.us;++rate.fresh;
+      if(xQueueSend(imuSamples,&sample,0)==pdTRUE)++rate.sent;
+      else ++imuSampleDrops;
+    }else if(!read&&imuAddress){
+      ++rate.busErrors;
+      if(xQueueSend(imuSamples,&sample,0)!=pdTRUE)++imuSampleDrops;
+    }
+    if(sample.us-window>=2000000){
+      rate.elapsedUs=sample.us-window;
+      portENTER_CRITICAL(&imuRateLock);latestImuRate=rate;portEXIT_CRITICAL(&imuRateLock);
+      rate=ImuRate();window=sample.us;
+    }
+    const TickType_t now=xTaskGetTickCount();
+    if(now-wake>=pdMS_TO_TICKS(2*IMU_POLL_MS))wake=now;
+    vTaskDelayUntil(&wake,pdMS_TO_TICKS(IMU_POLL_MS));
   }
+}
+
+void reportImuRate() {
+  portENTER_CRITICAL(&imuRateLock);const ImuRate rate=latestImuRate;portEXIT_CRITICAL(&imuRateLock);
+  const double seconds=rate.elapsedUs*1e-6;
+  Serial.printf("IMU RATE: target_hz=%u fresh_hz=%.2f samples=%lu sent=%lu i2c_errors=%lu queue_drops=%lu max_gap_us=%lu max_read_us=%lu i2c_hz=%lu window_ms=%lu\n",
+    unsigned(1000/IMU_SAMPLE_MS),seconds>0?rate.fresh/seconds:0,(unsigned long)rate.fresh,
+    (unsigned long)rate.sent,(unsigned long)rate.busErrors,(unsigned long)imuSampleDrops.load(),
+    (unsigned long)rate.maxGapUs,(unsigned long)rate.maxReadUs,(unsigned long)imuBusHz,(unsigned long)(rate.elapsedUs/1000));
 }
 
 bool zeroLean() {
@@ -379,15 +428,26 @@ void setup() {
   Wire.setClock(100000);
   Wire.setTimeOut(50);
   detectImu();
+  if(imuAddress&&Wire.setClock(400000)){
+    uint8_t sample[15];
+    bool fast=true;
+    for(unsigned attempt=0;attempt<16&&fast;++attempt)fast=readRegisters(imuAddress,0x3A,sample,sizeof(sample));
+    if(fast)imuBusHz=400000;
+    else Wire.setClock(100000);
+  }
+  Wire.setTimeOut(4);
   detectSd();
   const bool configured = GpsConfig::configure(gpsSerial, gpsBaud);
   Serial.printf("GPS: nastavitev 5 Hz %s; dejanski interval preveri v izpisu.\n",
                 configured ? "potrjena prek UBX" : "NI potrjena");
-  Serial.println("USB: 115200. GPS nominalno 5 Hz, IMU nominalno 50 Hz. 'help' za terminal; 'verbose on' za diagnostiko.");
+  Serial.println("USB: 115200. GPS nominalno 5 Hz, IMU nominalno 250 Hz. 'help' za terminal; 'imu rate' za meritve.");
   // SD initialization may block; start measuring GPS intervals with fresh UART data.
   while (gpsSerial.available()) gpsSerial.read();
   app.zeroImu=zeroLean;app.changeTrack=selectTrack;
   app.renderStatus=[](){dashboard.reportRendering();};
+  app.imuRate=reportImuRate;
+  app.wifiBench=[](bool on){phoneLink.bench(on,millis());};
+  app.wifiCheck=[](){phoneLink.checkHttp();};
   app.leanZero=[](){return deviceSettings.leanZeroDegrees;};
 #if LAP_TIMER_DEV
   app.selftest=[](){runTimingSelfTests(Serial);runControlSelfTests(Serial);};
@@ -401,13 +461,13 @@ void setup() {
   app.calibrationChanged=[](){deviceSettings.setLeanZero(0);app.model.clearImuMaxima();if(app.model.config.logging){app.logger.stop();app.startLog();}};
   app.reloadReference=[](){if(lapTimer.running()||app.model.testMode||!app.model.day){Serial.println("REFERENCE: requires REAL, stopped and valid GNSS day");return false;}reloadDailyReference();return true;};
   app.begin(sdReady);
-  phoneLink.begin();
+  phoneLink.begin(app.logger);
   const bool panelReady=panelButtons.begin();
   app.panelState=panelButtons.initial;app.panel.begin(app.panelState,millis());
   Serial.printf("PANEL: GREEN=32 RED=5 LEFT=34 RIGHT=35, contacts to GND, external 10k to 3.3V on 34/35, task=%s\n",
                 panelReady?"READY":"FAILED");
   lapTimer.selectTrack(*Tracks::Catalog[app.model.config.track]);
-  imuSamples=xQueueCreate(64,sizeof(Imu::Sample));
+  imuSamples=xQueueCreate(128,sizeof(Imu::Sample));
   if(!imuSamples || xTaskCreatePinnedToCore(imuAcquisition,"imu-sample",3072,nullptr,2,nullptr,1)!=pdPASS)
     Serial.println("IMU TASK: FAILED");
   Serial.println("READY terminal-v1; enter help (all commands require Enter)");
@@ -429,6 +489,7 @@ void loop() {
   consumeImuSamples();
   if (lapTimer.poll(millis()) == Timing::Event::Interrupted) {
     app.onTiming(Timing::Event::Interrupted,lapTimer,millis());
+    phoneLink.timing(Timing::Event::Interrupted,lapTimer);
     Serial.println("TIMING: izpad GPS, trenutni krog neveljaven.");
   }
   app.panelMotion={lapTimer.running(),currentGpsFix && gps.speed.isValid() && gps.speed.age()<1500,
@@ -444,6 +505,7 @@ void loop() {
   }
   while(panelButtons.pop(panelFrame))app.panelInput(panelFrame.state,panelFrame.at);
   app.poll();
+  if(app.model.testMode)phoneLink.endTrip();
   phoneLink.poll(millis());
   if (app.verbose && millis() - lastReport >= REPORT_MS) {
     lastReport = millis();

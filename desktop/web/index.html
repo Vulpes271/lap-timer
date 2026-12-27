@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="sl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="lap-token" content="{{TOKEN}}">
+  <title>Lap Timer · Analiza vožnje</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <aside class="nav-rail">
+      <a class="brand" href="#analysis"><span class="brand-icon" aria-hidden="true">◴</span><span>Lap Timer<small>ANALIZA VOŽNJE</small></span></a>
+      <nav aria-label="Glavni meni">
+        <a href="#analysis" data-page="analysis"><span aria-hidden="true">▥</span> Analiza</a>
+        <a href="#garage" data-page="garage"><span aria-hidden="true">▤</span> Garaža</a>
+        <a href="#backup" data-page="backup"><span aria-hidden="true">⇧</span> Varnostne kopije</a>
+      </nav>
+      <div class="rail-bottom">
+        <button id="open-timer" class="button secondary"><span aria-hidden="true">◉</span> Poveži timer</button>
+        <button id="quit" class="button secondary">Zapri aplikacijo</button>
+        <span class="local-status"><i></i> Lokalna baza</span>
+      </div>
+    </aside>
+    <main>
+      <div id="notice" class="notice" role="status" hidden></div>
+      <section id="analysis" class="page">
+        <header class="page-header">
+          <div><h1>Analiza vožnje</h1><p id="ride-note">Časi, linije in telemetrija</p></div>
+          <div class="header-actions">
+            <label class="sr-only" for="ride">Vožnja</label><select id="ride" class="ride-select"></select>
+            <button type="button" class="button secondary" id="open-card">Uvozi s kartice SD</button>
+            <button type="button" class="button secondary" id="demo">Preizkus z 10 krogi</button>
+          </div>
+        </header>
+        <div id="empty-analysis" class="empty">
+          <div class="empty-icon" aria-hidden="true">◴</div>
+          <h2>Izberi vožnjo za analizo</h2>
+          <p>Prenesi podatke s timerja, uvozi posnetke s kartice SD ali odpri simulirano vožnjo.</p>
+        </div>
+        <div id="workstation" hidden>
+          <div class="stats">
+            <article><span>NAJBOLJŠI IZBRANI KROG</span><strong id="best-time">–</strong><small id="best-label"></small></article>
+            <article class="ideal"><span>TEORETIČNI KROG</span><strong id="ideal-time">–</strong><small id="ideal-label"></small></article>
+            <article><span>IZBRANI KROGI</span><strong id="selection-count">–</strong><small id="sample-count"></small></article>
+            <article><span>FREKVENCA IMU</span><strong id="imu-rate">–</strong><small>Mediana intervala vzorcev</small></article>
+          </div>
+          <div class="analysis-grid">
+            <article class="card map-card">
+              <header class="card-header">
+                <div><h2>Linije vožnje</h2><p id="map-caption">GPS in ocena krivulje med meritvami</p></div>
+                <div class="segmented" id="map-modes">
+                  <button type="button" data-map="fast" aria-pressed="true">Najhitrejši deli</button>
+                  <button type="button" data-map="inputs" aria-pressed="false">Zaviranje / pospešek</button>
+                </div>
+              </header>
+              <div class="canvas-wrap map-wrap"><canvas id="map" aria-label="Primerjava trajektorij izbranih krogov"></canvas><div id="map-empty" class="canvas-empty" hidden>Za izbrane kroge ni podatkov GPS.</div></div>
+              <div id="map-legend" class="legend"></div>
+            </article>
+            <article class="card laps-card">
+              <header class="card-header"><div><h2>Krogi</h2><p>Izberi kroge za primerjavo</p></div><div class="compact"><button type="button" id="pick-all">Vsi</button><button type="button" id="pick-best">Najboljši 3</button></div></header>
+              <div class="table-wrap">
+                <table class="lap-table"><thead><tr><th scope="col">Krog</th><th scope="col">Čas</th><th scope="col">Razlika</th><th scope="col">GPS</th></tr></thead><tbody id="lap-rows"></tbody></table>
+              </div>
+            </article>
+            <article class="card graph-card">
+              <header class="card-header">
+                <div><h2>Primerjava telemetrije</h2><p id="graph-readout">Premakni kazalec po grafu za primerjavo.</p></div>
+                <div class="compact">
+                  <label><span class="sr-only">Meritev</span><select id="metric"><option value="3">Hitrost · km/h</option><option value="4">Nagib · °</option><option value="5">Vzdolžni pospešek · g</option><option value="delta">Časovna razlika · s</option></select></label>
+                  <label><span class="sr-only">Vodoravna os</span><select id="axis"><option value="distance">Potek kroga · %</option><option value="time">Čas · s</option></select></label>
+                </div>
+              </header>
+              <div class="canvas-wrap graph-wrap"><canvas id="graph" aria-label="Graf telemetrije izbranih krogov"></canvas><div id="graph-empty" class="canvas-empty" hidden>Za to meritev ni podatkov.</div></div>
+              <div class="legend" id="lap-legend"></div>
+            </article>
+            <article class="card segments-card">
+              <header class="card-header"><div><h2>Odseki</h2><p>Najhitrejši časi iz izbranih krogov</p></div><label><span class="sr-only">Odseki za izračun</span><select id="segment-mode"><option value="official">3 sektorji timerja</option><option value="12">12 odsekov GPS</option><option value="24">24 odsekov GPS</option></select></label></header>
+              <div class="table-wrap"><table><thead><tr><th scope="col">Odsek</th><th scope="col">Krog</th><th scope="col">Čas</th></tr></thead><tbody id="segment-rows"></tbody></table></div>
+            </article>
+          </div>
+          <p id="telemetry-warnings" class="data-note"></p>
+        </div>
+      </section>
+      <section id="garage" class="page" hidden>
+        <header class="page-header"><div><h1>Garaža</h1><p>Zaloga gum</p></div><button id="new-tyre" class="button primary">+ Dodaj gumo</button></header>
+        <article class="card inventory">
+          <header class="card-header"><div><h2>Evidenca gum</h2><p id="inventory-count"></p></div><div class="compact"><input type="search" id="tyre-search" aria-label="Iskanje po zalogi" placeholder="Išči po zalogi"><select id="tyre-filter" aria-label="Stanje gum"><option value="">Vsa stanja</option><option value="STORED">V zalogi</option><option value="MOUNTED">Montirana</option><option value="USED_UP">Porabljena</option></select></div></header>
+          <div class="table-wrap"><table><thead><tr><th scope="col">ID</th><th scope="col">Guma</th><th scope="col">Položaj</th><th scope="col">Stanje</th><th scope="col">Kilometri</th><th scope="col">Cena</th><th scope="col"></th></tr></thead><tbody id="tyre-rows"></tbody></table></div>
+        </article>
+      </section>
+      <section id="backup" class="page" hidden>
+        <header class="page-header"><div><h1>Varnostne kopije</h1><p>Lokalna baza in Google Drive</p></div></header>
+        <div class="backup-grid">
+          <article class="card settings-card">
+            <h2>Google Drive</h2><p id="drive-account">Račun ni povezan.</p>
+            <div class="button-row"><button id="drive-connect" class="button primary">Dodaj Google račun</button><button id="drive-disconnect" class="button secondary" hidden>Odjavi račun</button></div>
+            <details id="drive-setup"><summary>Nastavitev Google OAuth</summary><p>Izberi datoteko OAuth odjemalca vrste Desktop app iz projekta z omogočenim Google Drive API.</p><input id="drive-config" type="file" accept=".json,application/json" aria-label="Google OAuth JSON"></details>
+            <div class="button-row"><button id="drive-upload" class="button secondary" disabled>Shrani bazo na Drive</button><button id="drive-list" class="button secondary" disabled>Prikaži kopije</button></div>
+            <div id="drive-files"></div>
+          </article>
+          <article class="card settings-card">
+            <h2>Namizna baza</h2><p>Datoteka SQLite vsebuje garažo, prenesene vožnje in telemetrijo.</p>
+            <div class="button-row"><a href="/api/backup" class="button secondary">Prenesi SQLite</a><label class="button secondary file-button">Obnovi SQLite<input type="file" id="restore-file" accept=".sqlite,.db"></label></div>
+            <h2>Izmenjava z Androidom</h2><p>Uvoz JSON zamenja evidenco garaže in druge zapise iz Androidove kopije. Izvoženi JSON lahko odpreš v Android aplikaciji.</p>
+            <div class="button-row"><label class="button secondary file-button">Uvozi Android JSON<input type="file" id="import-android" accept=".json,application/json"></label><a href="/api/garage/export" class="button secondary">Izvozi Android JSON</a></div>
+          </article>
+        </div>
+      </section>
+    </main>
+  </div>
+  <dialog id="timer-dialog">
+    <form method="dialog" class="dialog-close"><button type="submit" class="icon-button" aria-label="Zapri">×</button></form>
+    <h2>Povezava s timerjem</h2>
+    <p>Timer naj miruje v boksih in oddaja Wi-Fi. Uporabi povezavo v aplikaciji ali se na omrežje timerja poveži v Windows.</p>
+    <form id="timer-form">
+      <div class="form-grid"><label>SSID<input id="ssid" autocomplete="off" placeholder="LapTimer-…" maxlength="32"></label><label>Geslo Wi-Fi<input id="wifi-password" type="password" maxlength="64" autocomplete="off"></label><label>Naslov timerja<input id="timer-address" value="192.168.4.1" required></label></div>
+      <div class="button-row"><button type="submit" id="wifi-connect" class="button primary">Poveži Wi-Fi in preberi vožnje</button><button type="button" id="timer-list" class="button secondary">Preberi vožnje</button></div>
+    </form>
+    <p id="timer-status" role="status"></p><div id="timer-rides"></div>
+  </dialog>
+  <dialog id="card-dialog">
+    <form method="dialog" class="dialog-close"><button type="submit" class="icon-button" aria-label="Zapri">×</button></form>
+    <h2>Uvoz s kartice SD</h2>
+    <p>Vstavi kartico microSD v računalnik. Izberi mapo <strong>telemetry</strong> na kartici ali posamezne CSV posnetke.</p>
+    <div class="button-row">
+      <label class="button primary file-button">Izberi datoteke CSV<input id="card-files" type="file" accept=".csv,text/csv" multiple></label>
+      <label class="button secondary file-button">Izberi mapo<input id="card-folder" type="file" webkitdirectory multiple></label>
+    </div>
+    <p id="card-status" role="status"></p><ul id="card-errors" hidden></ul>
+  </dialog>
+  <dialog id="tyre-dialog">
+    <form method="dialog" class="dialog-close"><button type="submit" class="icon-button" aria-label="Zapri">×</button></form>
+    <h2 id="tyre-dialog-title">Dodaj gumo</h2>
+    <form id="tyre-form">
+      <div class="form-grid">
+        <label>Znamka<input name="brand" required maxlength="140"></label><label>Model<input name="model" maxlength="140"></label>
+        <label>Položaj<select name="position"><option value="FRONT">Spredaj</option><option value="REAR">Zadaj</option></select></label>
+        <label>Stanje<select name="status"><option value="STORED">V zalogi</option><option value="USED_UP">Porabljena</option><option value="MOUNTED" hidden>Montirana</option></select></label>
+        <label>Dimenzija<input name="dimension" placeholder="120/70 ZR17" maxlength="140"></label><label>Velikost<input name="size" maxlength="140"></label>
+        <label>Zmes<input name="compound" maxlength="140"></label><label>DOT<input name="dot" maxlength="140"></label>
+        <label>Črtna koda<input name="rawCode" maxlength="140"></label><label>Oznaka kosa<input name="pieceLabel" maxlength="140"></label>
+        <label>Cena (€)<input name="purchasePrice" type="number" min="0" step=".01"></label><label>Stanje (%)<input name="conditionPercent" type="number" min="0" max="100" step="1"></label>
+        <label>Začetni kilometri<input name="initialKm" type="number" min="0" step="any"></label><label class="checkbox"><input type="checkbox" name="initialKmKnown"> Začetni kilometri so znani</label>
+        <label class="full">Opomba<textarea name="note" rows="2" maxlength="1000"></textarea></label>
+      </div>
+      <p id="tyre-error" role="status"></p><div class="button-row"><button type="submit" id="tyre-save" class="button primary">Shrani gumo</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

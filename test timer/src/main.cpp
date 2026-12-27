@@ -3,6 +3,7 @@
 #include <WebServer.h>
 #include <esp_mac.h>
 #include "demo_data.h"
+#include "demo_telemetry.h"
 
 // Standalone application-connection fixture. No GPIO peripherals, GPS, SD or display.
 namespace {
@@ -10,6 +11,7 @@ constexpr char SSID[] = "LapTimer-TEST";
 constexpr char PASSWORD[] = "testtimer123";
 const IPAddress address(192, 168, 4, 1);
 WebServer server(80);
+DemoTelemetry telemetry;
 String device;
 String serialLine;
 bool radioOn = false;
@@ -138,6 +140,20 @@ void setup() {
         }
         if (id != sessionId()) { respond("{\"error\":\"session_not_found\"}", 404); return; }
         respond(lapsJson());
+    });
+    telemetry.begin();
+    server.on("/api/v1/telemetry", HTTP_GET, [] {
+        const String id = server.arg("id"), offset = server.arg("offset");
+        if (id != sessionId()) { respond("{\"error\":\"session_not_found\"}", 404); return; }
+        for (unsigned i = 0; i < offset.length(); ++i) {
+            if (!isDigit(offset[i]) || offset.length() > 8) { respond("{}", 400); return; }
+        }
+        const size_t start = strtoul(offset.c_str(), nullptr, 10);
+        if (start >= telemetry.size()) { respond("{}", 416); return; }
+        String chunk;
+        if (!telemetry.chunk(id, start, chunk)) { respond("{}", 503); return; }
+        server.sendHeader("X-Telemetry-Size", String(telemetry.size()));
+        respond(chunk, 200, "text/csv");
     });
     server.on("/", HTTP_GET, [] {
         respond(String("<!doctype html><meta name='viewport' content='width=device-width'><title>Test timer</title>") +

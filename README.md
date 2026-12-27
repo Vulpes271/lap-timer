@@ -1,5 +1,11 @@
 # ESP32 lap timer
 
+## Računalniška aplikacija
+
+V mapi [desktop](desktop/README.md) je aplikacija za Windows 10 in 11 z analizo
+krogov, zalogo gum, Wi-Fi prenosom ter kopijami baze SQLite na Google Drive.
+Za preizkus izberi zaganjalnik za brskalnik in odpri simulirano vožnjo z desetimi krogi.
+
 ## Android povezava
 
 Aplikacija v `race/app` ima nov prikaz **Časi z naprave · Wi-Fi** z izbiro dneva,
@@ -22,7 +28,7 @@ razvojni različici, ki je privzeto izklopljena.
 | RACE/CAMERA | Velik čas, tlaka R levo/F desno, GPS/BAT/SD status, številka kroga, spodnji bar nagiba ter trije primerjalni okvirji na vsaki strani. CAMERA doda hitrost in pred kalibracijo pokaže surovi nagib z oznako RAW. |
 | QUICK INFO | Tri nastavljive hitre strani: zadnji/najboljši krog, oba tlaka, največji nagib, hitrost, pospešek ali pojemek. Povratek po petih sekundah. |
 | SETTINGS | Hierarhični meniji z BACK na prvi, ob vstopu izbrani vrstici; ločeni izbori, tri ozadja, enote, kalibracija, proga, tlaki in SD. Potrjene nastavitve se ohranijo v NVS v4. |
-| IMU | Neodvisen zajem pri nominalno 50 Hz z dejanskim časovnim korakom, vodena kalibracija pokonci/levo/desno, odmik giroskopa in ločena ničla nagiba. Dinamična ocena ostaja eksperimentalna. |
+| IMU | Neodvisen zajem svežih vzorcev pri nominalno 250 Hz z dejanskim časovnim korakom, vodena kalibracija pokonci/levo/desno, odmik giroskopa in ločena ničla nagiba. Dinamična ocena ostaja eksperimentalna. |
 | SD | CSV v ločenih imenikih REAL/TEST, zapisovalna naloga z vrsto, redno praznjenje, števci napak, seznam datotek z velikostmi in formatiranje FAT32 z izrecno potrditvijo. |
 | Tlaki | Podatkovni vmesnik obeh senzorjev, alarmi LOW/HIGH, histereza, potrjevanje svežih meritev in zaznavanje izgube senzorja. Sprejem BLE še ni implementiran. |
 | Terminal | Status, nastavitve in diagnostika GPS/IMU/SD/zaslona; v razvojnem buildu še simulator in testi. |
@@ -53,7 +59,7 @@ Pri polmetrski žici je zunanji 10 kΩ smiseln tudi za GPIO32/5. Vsi GND so skup
 sklenjen kontakt pomeni LOW. GPIO16/17 nista uporabljena. GPIO0/12 ostajata
 neuporabljena zaradi zagonskih funkcij. GPIO5 po zagonu deluje kot vhod.
 
-NEO-6: nominalno 5 Hz, UART 38400. IMU: nominalno 50 Hz; WHO_AM_I 0x70 pomeni
+NEO-6: nominalno 5 Hz, UART 38400. IMU: nominalno 250 Hz; WHO_AM_I 0x70 pomeni
 MPU6500. TFT je nastavljen kot ILI9488, ležeče 480 × 320. USB je 115200 baud.
 
 SD MISO na GPIO2 lahko ovira nalagalni način. Če nalaganje odpove, pri izklopljenem

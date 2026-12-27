@@ -1,5 +1,13 @@
 # Trenutno stanje aplikacije
 
+**Dopolnitev 27. 12. 2026:** računalniška aplikacija za Windows 10 in 11 je v
+[mapi desktop](desktop/README.md). Podpira urejanje zaloge gum, uvoz Androidovega
+JSON, lokalne kopije SQLite in kopiranje na Google Drive. Za analizo uporablja
+čase ter GPS/IMU telemetrijo prek Wi-Fi v boksih ali neposredno iz CSV na kartici
+microSD. Na priklopljenem MPU6500 je zajem med testnim zapisom na SD dosegel
+približno 250 Hz. Spodnji pregled Androida opisuje njegov obstoječi prenos
+časov in sektorjev.
+
 Datum pregleda: **25. 11. 2026**. Dokument opisuje trenutno kodo v tej delovni mapi, vključno z lokalnimi spremembami, ki še niso nujno potrjene v Git. To ni zagotovilo, da je ista različica že nameščena na telefonu.
 
 **Dopolnitev 26. 11. 2026:** poljem za ročni vnos je dodana majhna ikona **ⓘ** ob desnem robu. Dotik odpre kratek oblaček z razlago pomena, enote ali formata; dotik zunaj oblačka oziroma Nazaj ga zapre. Navodila so v slovenščini in angleščini ter pokrivajo tudi geslo, predloge pri gumah in meritve profila. Oko za prikaz gesla ostane ločen gumb. Obstoječa polja in shema baze se zaradi pomoči ne spreminjajo. Pregled predlaganih izboljšav je v [optimizacija aplikacije 2026](optimizacija%20aplikacije%202026.md).

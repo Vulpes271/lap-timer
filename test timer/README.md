@@ -120,3 +120,10 @@ nespremenjeno identiteto vožnje po vrnitvi. HTTP samopreizkus uporablja TCP/IP
 loopback. Uporabnik je nato na telefonu potrdil, da je omrežje **LapTimer-TEST**
 vidno. Dejanski prenos in pripis vožnje v Android aplikaciji še zahtevata preizkus
 na telefonu po zgornjih korakih. ESP32 mora med uporabo ostati napajan prek USB.
+
+## Namizni preizkus telemetrije
+
+Namizna aplikacija lahko poleg časov prenese sintetično sled GPS in vzorce IMU
+prek `/api/v1/telemetry?id=<id>&offset=<bajti>`. Odgovor vsebuje do 8192 bajtov
+in glavo `X-Telemetry-Size` s celotno dolžino. Prikaz pri preizkusu cilja na
+5 Hz GPS in 50 Hz IMU. Za zagon glej [navodila računalniške aplikacije](../desktop/README.md).

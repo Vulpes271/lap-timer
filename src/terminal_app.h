@@ -28,6 +28,9 @@ class TerminalApp {
       action==PanelAction::Entered?"SETTINGS ENTER":action==PanelAction::Exited?"SETTINGS EXIT":action==PanelAction::Menu?"MENU HOLD":action==PanelAction::Step?"MENU STEP":"HOLD IGNORED (entry not armed, moving, active lap or alarm)",(unsigned long)at);
   }
   void (*renderStatus)()=nullptr;
+  void (*imuRate)()=nullptr;
+  void (*wifiBench)(bool)=nullptr;
+  void (*wifiCheck)()=nullptr;
   void (*changeTrack)(unsigned)=nullptr;
   bool (*zeroImu)()=nullptr;
   float (*leanZero)()=nullptr;
@@ -180,6 +183,16 @@ class TerminalApp {
     if(equal(words[0],"selftest")&&count==2&&equal(words[1],"storage-imu")){if(storageImuSelftest)storageImuSelftest();return;}
 #endif
     if(equal(words[0],"display")&&count==2&&equal(words[1],"status")){if(renderStatus)renderStatus();return;}
+    if(count==2&&equal(words[0],"imu")&&equal(words[1],"rate")){if(imuRate)imuRate();return;}
+    if(count==2&&equal(words[0],"wifi")){
+      if(equal(words[1],"check")){if(wifiCheck)wifiCheck();return;}
+      if(equal(words[1],"test")||equal(words[1],"stop")){
+        const bool on=equal(words[1],"test");
+        if(on&&motionBlocked())Serial.println("PHONE BENCH: rejected during ride");
+        else if(wifiBench)wifiBench(on);
+        return;
+      }
+    }
     if(equal(words[0],"verbose") && count==2 && onOff(words[1],verbose)){Serial.printf("OK verbose=%u\n",verbose);return;}
     bool ok=false;error[0]=0;
 #if LAP_TIMER_DEV
@@ -391,6 +404,7 @@ class TerminalApp {
     "set front_range/rear_range MIN MAX (bar) | set front_id/rear_id ID (none clears)\n"
     "set alarm on/off | set hysteresis BAR | set confirm_ms MS | set stale_ms MS\n"
     "set logging on/off | max reset | reference reload\n"
+    "imu rate | wifi test | wifi check | wifi stop\n"
     "sd status/readback/inspect | sd files [FIRST_INDEX] | sd format (confirmation instructions)\n"
     "imu calibrate | imu next | imu cancel | imu zero/status\n"
     "imu upright | imu left | imu forward x+/x-/y+/y-/z+/z- | imu mount x+ y+ z+\n"

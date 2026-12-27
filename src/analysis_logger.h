@@ -17,7 +17,8 @@ class AnalysisLogger {
     Control::Reference reference;
     uint32_t checksum=0;
   };
-  enum Kind : uint8_t { Line, Start, Stop, Best, Diagnostic, ReferenceTest, Inspect, ListFiles, Format };
+  enum Kind : uint8_t { Line, Start, Stop, Best, Diagnostic, ReferenceTest, Inspect, ListFiles, Format,
+                        TelemetryStart, TelemetryRows, TelemetryStop };
   struct Job { Kind kind=Line; bool test=false; uint32_t day=0,geometry=0;Control::Reference reference;char text[448]=""; };
   std::atomic<bool> ready{false};
   volatile bool active=false;
@@ -44,6 +45,42 @@ class AnalysisLogger {
   }
   void start(bool test,const char* metadata) { Job j;j.kind=Start;j.test=test;std::snprintf(j.text,sizeof(j.text),"%s",metadata);submit(j); }
   void stop() { Job j;j.kind=Stop;submit(j); }
+  bool telemetryStart(uint32_t id,const char* name,uint32_t at,const char* metadata) {
+    Job j;j.kind=TelemetryStart;j.day=id;j.geometry=at;
+    const int size=std::snprintf(j.text,sizeof(j.text),"%s\n%s",name,metadata);
+    return size>0 && size<int(sizeof(j.text)) && submit(j);
+  }
+  bool telemetryRows(uint32_t id,const char* rows,bool lap=false) {
+    if(!lap&&queue&&uxQueueSpacesAvailable(queue)<=4)return false;
+    Job j;j.kind=TelemetryRows;j.day=id;std::snprintf(j.text,sizeof(j.text),"%s",rows);return submit(j);
+  }
+  bool telemetryStop(uint32_t id,uint32_t droppedRows) {
+    Job j;j.kind=TelemetryStop;j.day=id;j.geometry=droppedRows;return submit(j);
+  }
+  int readTelemetry(const char* name,uint32_t id,size_t offset,String& body,size_t& total) {
+    if(!ready||formatting)return 503;
+    if(xSemaphoreTake(mutex,pdMS_TO_TICKS(20))!=pdTRUE)return 503;
+    int status=404;
+    if(telemetryFile && telemetryId==id)status=409;
+    else {
+      File input=Sd::card().open(name,FILE_READ);
+      if(input){
+        total=input.size();
+        if(offset>=total)status=416;
+        else {
+          const size_t count=std::min(size_t(8192),total-offset);
+          uint8_t buffer[512];
+          status=body.reserve(count)&&input.seek(offset)?200:503;
+          while(status==200 && body.length()<count) {
+            const size_t part=std::min(sizeof(buffer),count-body.length());
+            if(input.read(buffer,part)!=part||!body.concat(reinterpret_cast<const char*>(buffer),part))status=503;
+          }
+        }
+        input.close();
+      }
+    }
+    xSemaphoreGive(mutex);return status;
+  }
   void best(uint32_t day,uint32_t geometry,const Control::Reference& reference) {
     if (!day) return;
     Job j;j.kind=Best;j.day=day;j.geometry=geometry;j.reference=reference;submit(j);
@@ -66,7 +103,7 @@ class AnalysisLogger {
     target=page;xSemaphoreGive(pageMutex);return true;
   }
   bool formatCard(){
-    if(active||formatting.exchange(true))return false;
+    if(active||telemetryWriting||formatting.exchange(true))return false;
     Job j;j.kind=Format;
     if(!submit(j)){formatting=false;return false;}return true;
   }
@@ -76,6 +113,9 @@ class AnalysisLogger {
   bool workerStarted=false;
   Sd::Page listingPage;File directories[4];unsigned listingDepth=0;bool listing=false;
   File file;bool fileTest=false;uint32_t lastFlush=0;
+  File telemetryFile;
+  uint32_t telemetryId=0,telemetryFlush=0;
+  std::atomic<bool> telemetryWriting{false};
   static void worker(void* self){static_cast<AnalysisLogger*>(self)->run();}
   static uint32_t checksum(const BestRecord& r) {
     uint32_t h=Control::hashBytes(&r.day,sizeof(r.day));h=Control::hashBytes(&r.geometry,sizeof(r.geometry),h);
@@ -125,6 +165,30 @@ class AnalysisLogger {
     lastFlush=millis();Serial.printf("SD SESSION: %s %s\n",j.test?"TEST":"REAL",path);
   }
   void close(){if(file){file.flush();file.close();}active=false;}
+  void closeTelemetry() {
+    if(telemetryFile){telemetryFile.flush();telemetryFile.close();}
+    telemetryWriting=false;
+  }
+  void openTelemetry(const Job& j) {
+    closeTelemetry();
+    const char* newline=strchr(j.text,'\n');
+    char name[96];
+    if(!newline||size_t(newline-j.text)>=sizeof(name)){++errors;return;}
+    const size_t length=newline-j.text;
+    memcpy(name,j.text,length);name[length]=0;
+    if(!Sd::card().exists("/telemetry")&&!Sd::card().mkdir("/telemetry")){++errors;return;}
+    if(Sd::card().exists(name)){++errors;return;}
+    telemetryFile=Sd::card().open(name,FILE_WRITE);
+    if(!telemetryFile){++errors;return;}
+    const String header=String("LAPTIMER,1,")+String(j.day)+","+String(j.geometry)+"\nSESSION,"+(newline+1)+"\n";
+    if(telemetryFile.print(header)!=header.length()){++errors;closeTelemetry();return;}
+    telemetryId=j.day;telemetryFlush=millis();telemetryWriting=true;
+  }
+  void writeTelemetry(const Job& j) {
+    if(!telemetryFile||j.day!=telemetryId)return;
+    const size_t length=std::strlen(j.text);
+    if(telemetryFile.write(reinterpret_cast<const uint8_t*>(j.text),length)!=length){++errors;closeTelemetry();}
+  }
   void readback() {
     const char* name="/terminal_readback.tmp";
     if(Sd::card().exists(name)){Serial.println("SD READBACK: SKIP (existing diagnostic file preserved)");return;}
@@ -199,7 +263,7 @@ class AnalysisLogger {
     entry.close();
   }
   void format(){
-    cancelListing();close();ready=false;fault=0;
+    cancelListing();close();closeTelemetry();ready=false;fault=0;
     formatOk=Sd::card().formatConfirmed();ready=formatOk;path[0]=0;
     formattedUsageValid=false;formattedUsedPercent=0;
     if(formatOk){const uint64_t total=Sd::card().totalBytes(),used=Sd::card().usedBytes();formattedUsageValid=total>0;if(total)formattedUsedPercent=uint8_t(std::min(uint64_t(100),used*100/total));}
@@ -211,7 +275,7 @@ class AnalysisLogger {
     Job job;
     for(;;) {
       const bool received=xQueueReceive(queue,&job,listing?0:pdMS_TO_TICKS(100))==pdTRUE;
-      if(xSemaphoreTake(mutex,pdMS_TO_TICKS(20))!=pdTRUE){if(received)++dropped;continue;}
+      if(xSemaphoreTake(mutex,portMAX_DELAY)!=pdTRUE)continue;
       const uint32_t started=micros();
       if(received) {
         if(job.kind==Start)openSession(job);
@@ -224,6 +288,12 @@ class AnalysisLogger {
         else if(job.kind==Inspect)inspectFile();
         else if(job.kind==ListFiles)list(job);
         else if(job.kind==Format)format();
+        else if(job.kind==TelemetryStart)openTelemetry(job);
+        else if(job.kind==TelemetryRows)writeTelemetry(job);
+        else if(job.kind==TelemetryStop && telemetryFile && job.day==telemetryId) {
+          if(!telemetryFile.printf("END,%lu\n",(unsigned long)job.geometry))++errors;
+          closeTelemetry();
+        }
         else if(file && job.test==fileTest) {
           if(fileTest && fault==2)vTaskDelay(pdMS_TO_TICKS(200));
           const size_t length=std::strlen(job.text);
@@ -233,6 +303,7 @@ class AnalysisLogger {
       }
       if(listing)listStep();
       if(file && millis()-lastFlush>=500){file.flush();lastFlush=millis();}
+      if(telemetryFile && millis()-telemetryFlush>=1500){telemetryFile.flush();telemetryFlush=millis();}
       const uint32_t us=micros()-started;if(us>maxWriteUs)maxWriteUs=us;
       xSemaphoreGive(mutex);
       if(listing&&!received)vTaskDelay(1);
